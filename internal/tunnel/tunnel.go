@@ -19,7 +19,7 @@ import (
 
 // Version is the single source of truth for the CLI version, feeding both the
 // CLI banners and the wire agent identity below.
-const Version = "1.0.0"
+const Version = "2.0.0"
 
 // Agent identifies this client in User-Agent and hello frames.
 const Agent = "ee-tunnel/" + Version

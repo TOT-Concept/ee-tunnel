@@ -5,7 +5,7 @@
 //	ee-tunnel pair <refresh-token> [--server URL] [--ollama URL] [--label NAME]
 //	ee-tunnel                 (default: connect and run)
 //	ee-tunnel status
-//	ee-tunnel disconnect
+//	ee-tunnel unpair
 //	ee-tunnel version
 package cli
 
@@ -51,8 +51,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPair(rest, stdout, stderr)
 	case "status":
 		return cmdStatus(stdout, stderr)
-	case "disconnect":
-		return cmdDisconnect(stdout, stderr)
+	case "unpair":
+		return cmdUnpair(stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "ee-tunnel", Version)
 		return 0
@@ -77,7 +77,7 @@ Usage:
   ee-tunnel pair --server URL <refresh-token>  Pair with an existing token
   ee-tunnel                                     Connect and serve (default)
   ee-tunnel status                              Show pairing state
-  ee-tunnel disconnect                          Forget local credentials
+  ee-tunnel unpair                              Forget the pairing on this device
   ee-tunnel version                             Print version
 
 Pair flags:
@@ -96,7 +96,11 @@ func cmdPair(args []string, stdout, stderr io.Writer) int {
 	server := fs.String("server", "", "Server base URL (e.g. https://entityenricher.ai)")
 	ollama := fs.String("ollama", "http://localhost:11434", "Local Ollama base URL")
 	label := fs.String("label", "", "Label for this device (display only)")
-	if err := fs.Parse(args); err != nil {
+	tokens, err := parseAnyOrder(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
 		return 2
 	}
 
@@ -111,14 +115,31 @@ func cmdPair(args []string, stdout, stderr io.Writer) int {
 	// Branching pairing modes:
 	//   ee-tunnel pair --server URL              → browser device-code flow
 	//   ee-tunnel pair --server URL <refresh>    → direct paste of token
-	if fs.NArg() == 0 {
+	if len(tokens) == 0 {
 		return runDeviceCodePair(c, *ollama, *label, stdout, stderr)
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "pair: too many arguments")
+	if len(tokens) != 1 {
+		fmt.Fprintln(stderr, "pair: takes one token at most")
 		return 2
 	}
-	return runManualPair(c, fs.Arg(0), *ollama, *label, stdout, stderr)
+	return runManualPair(c, tokens[0], *ollama, *label, stdout, stderr)
+}
+
+// parseAnyOrder reads the options placed before or after the arguments, and
+// returns the arguments: the flag package stops at the first one, and the
+// options that follow it would be ignored.
+func parseAnyOrder(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return positional, nil
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
 }
 
 func runManualPair(c *auth.Client, refreshToken, ollama, label string, stdout, stderr io.Writer) int {
@@ -218,7 +239,7 @@ func persistPairing(c *auth.Client, refreshToken, ollama, label string, stdout, 
 func cmdStatus(stdout, stderr io.Writer) int {
 	cfg, refresh, err := config.Load()
 	if errors.Is(err, config.ErrNotPaired) {
-		fmt.Fprintln(stdout, "Not paired. Run 'ee-tunnel pair <refresh-token>' to pair this device.")
+		fmt.Fprintln(stdout, "Not paired. Run 'ee-tunnel pair --server URL' to pair this device.")
 		return 0
 	}
 	if err != nil {
@@ -237,14 +258,13 @@ func cmdStatus(stdout, stderr io.Writer) int {
 	return 0
 }
 
-func cmdDisconnect(stdout, stderr io.Writer) int {
+func cmdUnpair(stdout, stderr io.Writer) int {
 	if err := config.Clear(); err != nil {
-		fmt.Fprintf(stderr, "disconnect: %v\n", err)
+		fmt.Fprintf(stderr, "unpair: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "✓ Local credentials removed.")
-	fmt.Fprintln(stdout, "  Note: revoke the tunnel server-side via the Entity Enricher UI to fully")
-	fmt.Fprintln(stdout, "  disable this device's access. 'disconnect' only forgets local state.")
+	fmt.Fprintln(stdout, "✓ This device is no longer paired.")
+	fmt.Fprintln(stdout, "  To cut its access, also revoke the tunnel in the Entity Enricher UI.")
 	return 0
 }
 
@@ -253,7 +273,7 @@ func cmdConnect(stdout, stderr io.Writer, logger *log.Logger) int {
 	cfg, refresh, err := config.Load()
 	if errors.Is(err, config.ErrNotPaired) {
 		fmt.Fprintln(stderr, "ee-tunnel is not paired on this machine.")
-		fmt.Fprintln(stderr, "Run 'ee-tunnel pair <refresh-token>' first.")
+		fmt.Fprintln(stderr, "Run 'ee-tunnel pair --server URL' first.")
 		return 1
 	}
 	if err != nil {

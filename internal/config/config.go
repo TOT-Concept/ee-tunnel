@@ -81,7 +81,7 @@ func Save(cfg *Config, refreshToken string) error {
 
 // Load reads config.json + token from disk. Returns ErrNotPaired if the CLI
 // has never been paired on this machine.
-var ErrNotPaired = errors.New("ee-tunnel is not paired on this machine; run 'ee-tunnel pair <refresh-token>' first")
+var ErrNotPaired = errors.New("ee-tunnel is not paired on this machine; run 'ee-tunnel pair --server URL' first")
 
 func Load() (*Config, string, error) {
 	d, err := dir()
@@ -109,7 +109,7 @@ func Load() (*Config, string, error) {
 	return &cfg, string(tokenBytes), nil
 }
 
-// Clear removes the on-disk pairing state. Used by `ee-tunnel disconnect`.
+// Clear removes the on-disk pairing state. Used by `ee-tunnel unpair`.
 func Clear() error {
 	d, err := dir()
 	if err != nil {

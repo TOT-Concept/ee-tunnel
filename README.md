@@ -69,7 +69,7 @@ ee-tunnel
 
 # Other commands:
 ee-tunnel status         # show pairing state
-ee-tunnel disconnect     # forget local credentials (does NOT revoke server-side)
+ee-tunnel unpair         # forget the pairing on this device (does NOT revoke server-side)
 ee-tunnel version        # print version
 ```
 
