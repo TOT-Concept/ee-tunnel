@@ -175,7 +175,7 @@ if (-not $env:EE_TUNNEL_NO_PATH) {
 
 Write-Host ""
 Write-Host "Next steps:"
-Write-Host "  1. Open https://entityenricher.ai → API Keys → Ollama Tunnels"
+Write-Host "  1. Open https://entityenricher.ai → API Keys → Tunnels"
 Write-Host "  2. Create a tunnel and copy the pairing command, OR run:"
 Write-Host "       ee-tunnel pair --server https://entityenricher.ai"
 Write-Host "  3. Then:"

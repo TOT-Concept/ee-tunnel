@@ -2,7 +2,7 @@
 //
 // Subcommands:
 //
-//	ee-tunnel pair <refresh-token> [--server URL] [--ollama URL] [--label NAME]
+//	ee-tunnel pair <refresh-token> [--server URL] [--engine KIND=URL]... [--label NAME]
 //	ee-tunnel                 (default: connect and run)
 //	ee-tunnel status
 //	ee-tunnel unpair
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/TOT-Concept/ee-tunnel/internal/auth"
 	"github.com/TOT-Concept/ee-tunnel/internal/config"
+	"github.com/TOT-Concept/ee-tunnel/internal/engines"
 	"github.com/TOT-Concept/ee-tunnel/internal/framing"
 	"github.com/TOT-Concept/ee-tunnel/internal/proxy"
 	"github.com/TOT-Concept/ee-tunnel/internal/tunnel"
@@ -81,20 +83,27 @@ Usage:
   ee-tunnel version                             Print version
 
 Pair flags:
-  --server URL    Server base URL (e.g. https://entityenricher.ai)
-  --ollama URL    Local Ollama base URL (default: http://localhost:11434)
-  --label NAME    Label, only used for display in 'status'
+  --server URL        Server base URL (e.g. https://entityenricher.ai)
+  --engine KIND=URL   An engine on another port or machine; repeat for several.
+                      KIND is one of: %s
+  --label NAME        Label, only used for display in 'status'
+
+Engines on their default port of this machine are found without --engine:
+  Ollama 11434, llama.cpp 9931 or 8080, vLLM 8000, SGLang 30000,
+  LM Studio 1234, Docker Model Runner 12434.
 
 Environment:
-  EE_TUNNEL_OLLAMA_URL    Override the Ollama URL at connect time
-`, Version)
+  EE_TUNNEL_ENGINES   KIND=URL,KIND=URL — replaces the paired --engine list
+                      at connect time
+`, Version, strings.Join(engines.Kinds(), ", "))
 }
 
 func cmdPair(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	server := fs.String("server", "", "Server base URL (e.g. https://entityenricher.ai)")
-	ollama := fs.String("ollama", "http://localhost:11434", "Local Ollama base URL")
+	var declared declaredFlag
+	fs.Var(&declared, "engine", "An engine on another port or machine, KIND=URL (repeatable)")
 	label := fs.String("label", "", "Label for this device (display only)")
 	tokens, err := parseAnyOrder(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -116,13 +125,13 @@ func cmdPair(args []string, stdout, stderr io.Writer) int {
 	//   ee-tunnel pair --server URL              → browser device-code flow
 	//   ee-tunnel pair --server URL <refresh>    → direct paste of token
 	if len(tokens) == 0 {
-		return runDeviceCodePair(c, *ollama, *label, stdout, stderr)
+		return runDeviceCodePair(c, declared.strings(), *label, stdout, stderr)
 	}
 	if len(tokens) != 1 {
 		fmt.Fprintln(stderr, "pair: takes one token at most")
 		return 2
 	}
-	return runManualPair(c, tokens[0], *ollama, *label, stdout, stderr)
+	return runManualPair(c, tokens[0], declared.strings(), *label, stdout, stderr)
 }
 
 // parseAnyOrder reads the options placed before or after the arguments, and
@@ -142,7 +151,57 @@ func parseAnyOrder(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-func runManualPair(c *auth.Client, refreshToken, ollama, label string, stdout, stderr io.Writer) int {
+// declaredFlag collects the repeated --engine KIND=URL options.
+type declaredFlag []engines.Declared
+
+func (d *declaredFlag) String() string { return strings.Join(d.strings(), ",") }
+
+func (d *declaredFlag) Set(value string) error {
+	e, err := engines.ParseDeclared(value)
+	if err != nil {
+		return err
+	}
+	*d = append(*d, e)
+	return nil
+}
+
+func (d declaredFlag) strings() []string {
+	out := make([]string, len(d))
+	for i, e := range d {
+		out[i] = e.String()
+	}
+	return out
+}
+
+// parseDeclared reads KIND=URL entries: the paired list, or EE_TUNNEL_ENGINES.
+func parseDeclared(entries []string) ([]engines.Declared, error) {
+	var out []engines.Declared
+	for _, entry := range entries {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		d, err := engines.ParseDeclared(entry)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// declaredEngines is the paired --engine list, or EE_TUNNEL_ENGINES when set.
+func declaredEngines(cfg *config.Config) ([]engines.Declared, error) {
+	if v, ok := os.LookupEnv("EE_TUNNEL_ENGINES"); ok {
+		d, err := parseDeclared(strings.Split(v, ","))
+		if err != nil {
+			return nil, fmt.Errorf("EE_TUNNEL_ENGINES: %w", err)
+		}
+		return d, nil
+	}
+	return parseDeclared(cfg.Engines)
+}
+
+func runManualPair(c *auth.Client, refreshToken string, declared []string, label string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -150,10 +209,10 @@ func runManualPair(c *auth.Client, refreshToken, ollama, label string, stdout, s
 		fmt.Fprintf(stderr, "pair: failed to validate refresh token: %v\n", err)
 		return 1
 	}
-	return persistPairing(c, refreshToken, ollama, label, stdout, stderr)
+	return persistPairing(c, refreshToken, declared, label, stdout, stderr)
 }
 
-func runDeviceCodePair(c *auth.Client, ollama, label string, stdout, stderr io.Writer) int {
+func runDeviceCodePair(c *auth.Client, declared []string, label string, stdout, stderr io.Writer) int {
 	startCtx, startCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer startCancel()
 
@@ -202,7 +261,7 @@ func runDeviceCodePair(c *auth.Client, ollama, label string, stdout, stderr io.W
 			continue
 		case "ok":
 			fmt.Fprintln(stdout, "✓ Confirmed.")
-			return persistPairing(c, resp.RefreshToken, ollama, label, stdout, stderr)
+			return persistPairing(c, resp.RefreshToken, declared, label, stdout, stderr)
 		case "cancelled":
 			fmt.Fprintln(stderr, "pair: the user cancelled the pairing in the browser.")
 			return 1
@@ -219,11 +278,15 @@ func runDeviceCodePair(c *auth.Client, ollama, label string, stdout, stderr io.W
 	}
 }
 
-func persistPairing(c *auth.Client, refreshToken, ollama, label string, stdout, stderr io.Writer) int {
+func persistPairing(c *auth.Client, refreshToken string, declared []string, label string, stdout, stderr io.Writer) int {
 	cfg := &config.Config{
 		ServerURL: c.BaseURL,
 		Label:     label,
-		OllamaURL: ollama,
+		Engines:   declared,
+	}
+	// A re-pairing keeps the engines' ids, so their providers stay theirs.
+	if previous, _, err := config.Load(); err == nil {
+		cfg.EngineIDs = previous.EngineIDs
 	}
 	if err := config.Save(cfg, refreshToken); err != nil {
 		fmt.Fprintf(stderr, "pair: save: %v\n", err)
@@ -250,12 +313,43 @@ func cmdStatus(stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "ee-tunnel %s\n", Version)
 	fmt.Fprintf(stdout, "  state dir   %s\n", dir)
 	fmt.Fprintf(stdout, "  server      %s\n", cfg.ServerURL)
-	fmt.Fprintf(stdout, "  ollama      %s\n", cfg.OllamaURL)
 	if cfg.Label != "" {
 		fmt.Fprintf(stdout, "  label       %s\n", cfg.Label)
 	}
 	fmt.Fprintf(stdout, "  token len   %d (hidden)\n", len(refresh))
+
+	declared, err := declaredEngines(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "status: %v\n", err)
+		return 1
+	}
+	for _, d := range declared {
+		fmt.Fprintf(stdout, "  declared    %s\n", d)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// The ids an engine found for the first time would get; not saved here.
+	found, problems := engines.NewScanner().Scan(ctx, declared, engines.IDs(cfg.EngineIDs).Clone())
+	if len(found) == 0 {
+		fmt.Fprintln(stdout, "  engines     none answers now")
+	}
+	for _, e := range found {
+		fmt.Fprintf(stdout, "  engine      %s\n", describe(e))
+	}
+	for _, p := range problems {
+		fmt.Fprintf(stdout, "  warning     %s\n", p)
+	}
 	return 0
+}
+
+// describe renders an engine for the local log and status: its id, version
+// and local URL.
+func describe(e engines.Engine) string {
+	out := e.ID
+	if e.Version != "" {
+		out += " " + e.Version
+	}
+	return out + " at " + e.URL
 }
 
 func cmdUnpair(stdout, stderr io.Writer) int {
@@ -281,19 +375,19 @@ func cmdConnect(stdout, stderr io.Writer, logger *log.Logger) int {
 		return 1
 	}
 
-	ollamaURL := cfg.OllamaURL
-	if v := os.Getenv("EE_TUNNEL_OLLAMA_URL"); v != "" {
-		ollamaURL = v
+	declared, err := declaredEngines(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "connect: %v\n", err)
+		return 1
 	}
 
 	logger.Printf("ee-tunnel %s connecting to %s", Version, cfg.ServerURL)
-	logger.Printf("  forwarding requests to %s", ollamaURL)
 
 	// Set up Ctrl+C handling.
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if err := runForever(ctx, cfg, refresh, ollamaURL, logger); err != nil &&
+	if err := runForever(ctx, cfg, refresh, declared, logger); err != nil &&
 		!errors.Is(err, context.Canceled) {
 		logger.Printf("fatal: %v", err)
 		return 1
@@ -306,18 +400,23 @@ func cmdConnect(stdout, stderr io.Writer, logger *log.Logger) int {
 func runForever(
 	ctx context.Context,
 	cfg *config.Config,
-	refreshToken, ollamaURL string,
+	refreshToken string,
+	declared []engines.Declared,
 	logger *log.Logger,
 ) error {
 	authClient := auth.New(cfg.ServerURL)
-	forwarder := proxy.New(ollamaURL, logger)
+	forwarder := proxy.New(logger)
+	watcher := &engineWatcher{
+		scanner: engines.NewScanner(), declared: declared, cfg: cfg,
+		forwarder: forwarder, logger: logger,
+	}
 	backoff := newBackoff()
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		connected, err := connectAndPump(ctx, authClient, refreshToken, forwarder, logger)
+		connected, err := connectAndPump(ctx, authClient, refreshToken, forwarder, watcher, logger)
 		if connected {
 			// A successful connect resets the backoff so a transient blip
 			// after hours of uptime doesn't queue up a 30-second wait.
@@ -346,6 +445,7 @@ func connectAndPump(
 	authClient *auth.Client,
 	refreshToken string,
 	forwarder *proxy.Forwarder,
+	watcher *engineWatcher,
 	logger *log.Logger,
 ) (bool, error) {
 	exchangeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -374,10 +474,17 @@ func connectAndPump(
 	go func() {
 		_ = conn.Pinger(pumpCtx)
 	}()
+	// The engines go to the server now, then whenever they change.
+	go watcher.run(pumpCtx, conn)
 
 	for {
 		frame, err := conn.Recv(pumpCtx)
 		if err != nil {
+			if websocket.CloseStatus(err) == websocket.StatusUnsupportedData {
+				// The server speaks another version of the tunnel protocol.
+				return true, permanentError{inner: fmt.Errorf(
+					"the server refused this version of ee-tunnel (%w); install the latest one", err)}
+			}
 			return true, err
 		}
 		switch f := frame.(type) {
@@ -396,6 +503,75 @@ func connectAndPump(
 		default:
 			logger.Printf("unexpected frame: %T", frame)
 		}
+	}
+}
+
+// === engines =================================================================
+
+// rescanInterval is how often the engines are looked for again, so an engine
+// started, stopped, or given another model after the connection reaches the
+// server without a reconnect.
+const rescanInterval = 30 * time.Second
+
+// engineWatcher scans the engines, keeps the forwarder's routes current and
+// tells the server whenever what it announced has changed.
+type engineWatcher struct {
+	scanner  *engines.Scanner
+	declared []engines.Declared
+	// cfg keeps the ids given to the engines, saved whenever one is added.
+	cfg       *config.Config
+	forwarder *proxy.Forwarder
+	logger    *log.Logger
+}
+
+func (w *engineWatcher) run(ctx context.Context, conn *tunnel.Conn) {
+	sent := ""
+	for {
+		if w.cfg.EngineIDs == nil {
+			w.cfg.EngineIDs = map[string]string{}
+		}
+		known := engines.IDs(w.cfg.EngineIDs).Clone()
+		found, problems := w.scanner.Scan(ctx, w.declared, w.cfg.EngineIDs)
+		if ctx.Err() != nil {
+			return
+		}
+		if !maps.Equal(known, w.cfg.EngineIDs) {
+			if err := config.SaveConfig(w.cfg); err != nil {
+				w.logger.Printf("warning: the engines' ids could not be saved: %v", err)
+			}
+		}
+		frame := framing.Engines{Engines: make([]framing.EngineInfo, len(found))}
+		for i, e := range found {
+			frame.Engines[i] = framing.EngineInfo{
+				ID: e.ID, Kind: string(e.Kind), Version: e.Version,
+				Parallel: e.Parallel, ModelsDigest: e.ModelsDigest,
+			}
+		}
+		if key := fmt.Sprint(frame.Engines, problems); key != sent {
+			w.forwarder.SetEngines(found)
+			if err := conn.Send(ctx, frame); err != nil {
+				return
+			}
+			sent = key
+			w.report(found, problems)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(rescanInterval):
+		}
+	}
+}
+
+func (w *engineWatcher) report(found []engines.Engine, problems []string) {
+	if len(found) == 0 {
+		w.logger.Printf("no engine answers yet — looking again every %s", rescanInterval)
+	}
+	for _, e := range found {
+		w.logger.Printf("  serving %s", describe(e))
+	}
+	for _, p := range problems {
+		w.logger.Printf("  warning: %s", p)
 	}
 }
 

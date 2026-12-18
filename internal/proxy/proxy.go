@@ -1,8 +1,8 @@
-// Package proxy forwards inbound tunnel requests to a local Ollama instance.
+// Package proxy forwards inbound tunnel requests to the engines a scan found.
 //
-// Each Request frame received over the WebSocket is replayed as an HTTP call
-// against the configured Ollama base URL (default http://localhost:11434).
-// Streaming responses (e.g. /api/chat with stream=true) are chunked into
+// Each Request frame received over the WebSocket names an engine; it is
+// replayed as an HTTP call against that engine's local URL. Streaming
+// responses (e.g. /v1/chat/completions with stream=true) are chunked into
 // ResponseChunk frames so the server-side httpx transport receives them
 // incrementally — which preserves SSE/streaming UX for end users.
 package proxy
@@ -17,15 +17,14 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/TOT-Concept/ee-tunnel/internal/engines"
 	"github.com/TOT-Concept/ee-tunnel/internal/framing"
 )
 
-const (
-	defaultOllamaURL = "http://localhost:11434"
-	chunkSize        = 16 * 1024 // 16 KB per ResponseChunk
-)
+const chunkSize = 16 * 1024 // 16 KB per ResponseChunk
 
 // FrameSender is the minimal interface the proxy uses to push response frames
 // back over the multiplexer. It's satisfied by *tunnel.Conn.
@@ -33,32 +32,58 @@ type FrameSender interface {
 	Send(ctx context.Context, frame framing.Frame) error
 }
 
-// Forwarder executes Ollama requests on behalf of the server.
+// Forwarder executes engine requests on behalf of the server.
 type Forwarder struct {
-	OllamaBaseURL string
-	HTTP          *http.Client
-	Logger        *log.Logger
+	HTTP   *http.Client
+	Logger *log.Logger
+
+	mu     sync.RWMutex
+	routes map[string]string // engine id → local URL
 }
 
-func New(ollamaURL string, logger *log.Logger) *Forwarder {
-	if ollamaURL == "" {
-		ollamaURL = defaultOllamaURL
-	}
+func New(logger *log.Logger) *Forwarder {
 	return &Forwarder{
-		OllamaBaseURL: strings.TrimRight(ollamaURL, "/"),
 		HTTP: &http.Client{
 			// No global timeout: streaming responses can run for minutes.
 			// We rely on context cancellation from the outer tunnel pump.
 			Timeout: 0,
 		},
 		Logger: logger,
+		routes: map[string]string{},
 	}
+}
+
+// SetEngines replaces the engines requests are forwarded to, after a scan.
+func (f *Forwarder) SetEngines(found []engines.Engine) {
+	routes := make(map[string]string, len(found))
+	for _, e := range found {
+		routes[e.ID] = e.URL
+	}
+	f.mu.Lock()
+	f.routes = routes
+	f.mu.Unlock()
+}
+
+func (f *Forwarder) engineURL(id string) (string, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	u, ok := f.routes[id]
+	return u, ok
 }
 
 // Handle executes one Request frame and emits the matching ResponseStart /
 // ResponseChunk / ResponseEnd (or Error) frames via sender.
 func (f *Forwarder) Handle(ctx context.Context, req framing.Request, sender FrameSender) {
-	if err := f.handle(ctx, req, sender); err != nil {
+	base, ok := f.engineURL(req.Engine)
+	if !ok {
+		_ = sender.Send(ctx, framing.ErrorFrame{
+			ID:      req.ID,
+			Code:    "engine_unavailable",
+			Message: fmt.Sprintf("no engine %q answers on this machine", req.Engine),
+		})
+		return
+	}
+	if err := f.handle(ctx, base, req, sender); err != nil {
 		_ = sender.Send(ctx, framing.ErrorFrame{
 			ID:      req.ID,
 			Code:    "forward_failed",
@@ -67,14 +92,14 @@ func (f *Forwarder) Handle(ctx context.Context, req framing.Request, sender Fram
 	}
 }
 
-func (f *Forwarder) handle(ctx context.Context, req framing.Request, sender FrameSender) error {
+func (f *Forwarder) handle(ctx context.Context, base string, req framing.Request, sender FrameSender) error {
 	body, err := base64.StdEncoding.DecodeString(req.BodyB64)
 	if err != nil {
 		return fmt.Errorf("decode body_b64: %w", err)
 	}
 
 	// Path on the Request frame is the full path+query as seen by the server.
-	url := f.OllamaBaseURL + req.Path
+	url := base + req.Path
 	httpReq, err := http.NewRequestWithContext(ctx, req.Method, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("new request: %w", err)
@@ -90,7 +115,7 @@ func (f *Forwarder) handle(ctx context.Context, req framing.Request, sender Fram
 	start := time.Now()
 	resp, err := f.HTTP.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("ollama call: %w", err)
+		return fmt.Errorf("%s call: %w", req.Engine, err)
 	}
 	defer resp.Body.Close()
 
@@ -134,8 +159,8 @@ func (f *Forwarder) handle(ctx context.Context, req framing.Request, sender Fram
 	}
 
 	if f.Logger != nil {
-		f.Logger.Printf("forwarded %s %s -> %d (%s)",
-			req.Method, req.Path, resp.StatusCode, time.Since(start).Round(time.Millisecond))
+		f.Logger.Printf("forwarded %s %s %s -> %d (%s)",
+			req.Engine, req.Method, req.Path, resp.StatusCode, time.Since(start).Round(time.Millisecond))
 	}
 	return nil
 }

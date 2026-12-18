@@ -59,3 +59,29 @@ func TestPairRefusesTwoTokensAndAMissingServer(t *testing.T) {
 		}
 	}
 }
+
+// --engine is repeatable, checked, and kept with the pairing.
+func TestPairKeepsDeclaredEngines(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"access_token": "access", "expires_in": 900}`)
+	}))
+	defer server.Close()
+
+	isolateConfig(t)
+	var stdout, stderr bytes.Buffer
+	args := []string{"pair", "token-1", "--server", server.URL,
+		"--engine", "vllm=http://gpu-01:8000", "--engine", "vllm=http://gpu-01:8001"}
+	if code := Run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	cfg, _, err := config.Load()
+	if err != nil || strings.Join(cfg.Engines, ",") != "vllm=http://gpu-01:8000,vllm=http://gpu-01:8001" {
+		t.Errorf("cfg %+v, err %v", cfg, err)
+	}
+
+	stderr.Reset()
+	if code := Run([]string{"pair", "t", "--server", server.URL, "--engine", "tgi=http://x:80"}, &stdout, &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), `unknown engine "tgi"`) {
+		t.Errorf("exit %d, stderr %q", code, stderr.String())
+	}
+}

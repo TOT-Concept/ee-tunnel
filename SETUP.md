@@ -16,9 +16,10 @@ In the `TOT-Concept` GitHub org:
 - Repo name: `ee-tunnel`
 - Visibility: **Public**
 - Description:
-  *"Open-source CLI to connect a local Ollama (or other tools) to your Entity
-  Enricher organization. Maintained as a subtree of the main monorepo."*
-- Topics: `ollama` `cli` `tunnel` `websocket` `entity-enricher` `golang`
+  *"Open-source CLI to connect your model engines (Ollama, llama.cpp, vLLM,
+  SGLang, LM Studio, Docker Model Runner) to your Entity Enricher
+  organization. Maintained as a subtree of the main monorepo."*
+- Topics: `ollama` `llama-cpp` `vllm` `sglang` `cli` `tunnel` `websocket` `entity-enricher` `golang`
 - Do **not** initialize with a README — the first subtree push will populate it.
 
 ## 2. Configure the EE_TUNNEL_PUBLIC_REPO_TOKEN secret

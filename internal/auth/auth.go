@@ -92,12 +92,12 @@ func (c *Client) Exchange(ctx context.Context, refreshToken string) (*ExchangeRe
 // === Device-code (RFC 8628-style) pairing ==================================
 
 type DeviceCodeResponse struct {
-	DeviceCode             string `json:"device_code"`
-	UserCode               string `json:"user_code"`
-	VerificationURI        string `json:"verification_uri"`
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
 	VerificationURIComplete string `json:"verification_uri_complete"`
-	ExpiresIn              int    `json:"expires_in"`
-	Interval               int    `json:"interval"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
 }
 
 type DeviceCodePollResponse struct {

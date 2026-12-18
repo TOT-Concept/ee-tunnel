@@ -203,10 +203,12 @@ fi
 
 echo
 echo "Next steps:"
-echo "  1. Create an Ollama tunnel in the Entity Enricher UI."
-echo "     (API Keys → Ollama Tunnels → New Ollama Tunnel)"
-echo "  2. Copy the pairing command shown in the modal and run it here."
-echo "  3. Run:  ee-tunnel"
+echo "  1. Pair this machine (an organization owner confirms in the browser):"
+echo "       ee-tunnel pair --server https://entityenricher.ai"
+echo "     or run the pair command shown in API Keys → Tunnels → New tunnel."
+echo "  2. Run:  ee-tunnel"
+echo "     Ollama, llama.cpp, vLLM, SGLang, LM Studio and Docker Model Runner on"
+echo "     their default ports are found by themselves; others: --engine KIND=URL."
 if [ "$NEEDS_SHELL_RELOAD" = "1" ]; then
   echo
   echo "⚠  Open a new terminal (or 'source $RC_FILE') so the updated PATH"

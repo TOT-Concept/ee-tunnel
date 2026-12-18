@@ -1,4 +1,5 @@
-// ee-tunnel — open-source CLI to connect a local Ollama to Entity Enricher.
+// ee-tunnel — open-source CLI that connects the model engines of a machine (Ollama,
+// llama.cpp, vLLM, SGLang, LM Studio, Docker Model Runner) to Entity Enricher.
 //
 // Source:  https://github.com/TOT-Concept/ee-tunnel
 // License: MIT

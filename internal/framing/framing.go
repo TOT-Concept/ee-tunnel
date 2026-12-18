@@ -10,12 +10,13 @@ import (
 	"fmt"
 )
 
-const ProtocolVersion = "1"
+const ProtocolVersion = "2"
 
 type FrameType string
 
 const (
 	TypeHello         FrameType = "hello"
+	TypeEngines       FrameType = "engines"
 	TypeRequest       FrameType = "request"
 	TypeResponseStart FrameType = "response_start"
 	TypeResponseChunk FrameType = "response_chunk"
@@ -39,9 +40,33 @@ type Hello struct {
 	Arch    string    `json:"arch"`
 }
 
+// EngineInfo describes one model engine this machine serves. The engine's
+// local URL is deliberately absent: it never leaves the machine.
+type EngineInfo struct {
+	// ID names the engine on the server: its kind ("vllm"), or kind-N for a
+	// further instance of the same kind ("vllm-2").
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Version string `json:"version,omitempty"`
+	// Parallel is how many requests the engine says it serves at once (0: it
+	// does not say).
+	Parallel int `json:"parallel,omitempty"`
+	// ModelsDigest changes whenever the engine's model listing changes, so the
+	// server lists the models again only then.
+	ModelsDigest string `json:"models_digest"`
+}
+
+// Engines is sent after hello, then again whenever the set of engines or one
+// of their model listings changes.
+type Engines struct {
+	Type    FrameType    `json:"type"`
+	Engines []EngineInfo `json:"engines"`
+}
+
 type Request struct {
 	Type    FrameType         `json:"type"`
 	ID      string            `json:"id"`
+	Engine  string            `json:"engine"`
 	Method  string            `json:"method"`
 	Path    string            `json:"path"`
 	Headers map[string]string `json:"headers"`
@@ -56,9 +81,9 @@ type ResponseStart struct {
 }
 
 type ResponseChunk struct {
-	Type   FrameType `json:"type"`
-	ID     string    `json:"id"`
-	DataB64 string   `json:"data_b64"`
+	Type    FrameType `json:"type"`
+	ID      string    `json:"id"`
+	DataB64 string    `json:"data_b64"`
 }
 
 type ResponseEnd struct {
@@ -92,6 +117,7 @@ type Frame interface {
 }
 
 func (Hello) frameType() FrameType         { return TypeHello }
+func (Engines) frameType() FrameType       { return TypeEngines }
 func (Request) frameType() FrameType       { return TypeRequest }
 func (ResponseStart) frameType() FrameType { return TypeResponseStart }
 func (ResponseChunk) frameType() FrameType { return TypeResponseChunk }
@@ -106,6 +132,9 @@ func Encode(f Frame) ([]byte, error) {
 	switch v := f.(type) {
 	case Hello:
 		v.Type = TypeHello
+		return json.Marshal(v)
+	case Engines:
+		v.Type = TypeEngines
 		return json.Marshal(v)
 	case Request:
 		v.Type = TypeRequest
